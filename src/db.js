@@ -63,6 +63,9 @@ CREATE TABLE IF NOT EXISTS tests (
   CHECK (ends_at > starts_at)
 );
 
+-- ends_at NULL bo'lsa, test doim faol
+ALTER TABLE tests ALTER COLUMN ends_at DROP NOT NULL;
+
 CREATE TABLE IF NOT EXISTS test_groups (
   test_id   INT NOT NULL REFERENCES tests(id) ON DELETE CASCADE,
   group_id  INT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
@@ -134,6 +137,10 @@ export async function setState(ctx, state, data = {}) {
 // (qaysi biri oldin kelsa). LEAST NULL qiymatni hisobga olmaydi.
 const DEADLINE = 'LEAST(a.started_at + make_interval(mins => t.duration_min), t.ends_at, t.stopped_at)';
 
+// Test hozir ochiqmi (doim faol testda ends_at bo'lmaydi)
+const IS_OPEN = `t.stopped_at IS NULL AND now() >= t.starts_at
+  AND (t.ends_at IS NULL OR now() < t.ends_at)`;
+
 // Talaba hozir ishlashi yoki davom ettirishi mumkin bo'lgan testlar
 export function availableTests(user) {
   return query(
@@ -141,7 +148,7 @@ export function availableTests(user) {
             (a.id IS NOT NULL) AS started
      FROM tests t
      LEFT JOIN attempts a ON a.test_id = t.id AND a.user_id = $1
-     WHERE t.stopped_at IS NULL AND now() >= t.starts_at AND now() < t.ends_at
+     WHERE ${IS_OPEN}
        AND (
          (a.id IS NULL AND EXISTS (
            SELECT 1 FROM test_groups tg WHERE tg.test_id = t.id AND tg.group_id = $2))
@@ -170,7 +177,7 @@ export function startAttempt(testId, user) {
     const test = (await db.query(
       `SELECT t.question_count FROM tests t
        JOIN test_groups tg ON tg.test_id = t.id AND tg.group_id = $2
-       WHERE t.id = $1 AND t.stopped_at IS NULL AND now() >= t.starts_at AND now() < t.ends_at`,
+       WHERE t.id = $1 AND ${IS_OPEN}`,
       [testId, user.group_id],
     )).rows[0];
     if (!test) return null;

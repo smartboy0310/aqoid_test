@@ -23,6 +23,12 @@ const RESULTS_PER_PAGE = 10;
 const button = (data, action, arg) => `w:${data.wid}:${action}${arg === undefined ? '' : `:${arg}`}`;
 const totalQuestions = (data) => data.questions?.length ?? data.total;
 
+// endsAt yo'q bo'lsa, test doim faol
+const activityText = (startsAt, endsAt) =>
+  endsAt
+    ? `Boshlanish: ${formatDate(startsAt)}\nTugash: ${formatDate(endsAt)}`
+    : 'Faollik: ♾ Doim faol';
+
 async function stepContent(step, data) {
   const keyboard = new InlineKeyboard();
   const cancel = () => keyboard.row().text('❌ Bekor qilish', button(data, 'cancel'));
@@ -55,6 +61,11 @@ async function stepContent(step, data) {
       ? `Guruh(lar)ni tanlang. Tanlandi: ${data.groups.length}`
       : "Hali guruhlar yo'q. Avval admin guruh qo'shishi kerak.";
     return [text, list];
+  } else if (step === 'mode') {
+    text = 'Test qachon faol bo\'lsin?';
+    keyboard
+      .text('🗓 Vaqt belgilash', button(data, 'schedule')).row()
+      .text('♾ Doim faol', button(data, 'always'));
   } else if (step === 'start') {
     text = 'Boshlanish sanasi va vaqtini yozing (Toshkent vaqti).\nFormat: 25.12.2026 09:00';
     keyboard.text('🕒 Hozir', button(data, 'now'));
@@ -71,7 +82,7 @@ async function stepContent(step, data) {
     text =
       `Tekshiring:\n\nFan: ${data.subject}\nTest: ${data.title}\n` +
       `Guruhlar: ${groups.map((g) => g.name).join(', ')}\n` +
-      `Boshlanish: ${formatDate(data.startsAt)}\nTugash: ${formatDate(data.endsAt)}\n` +
+      `${activityText(data.startsAt, data.endsAt)}\n` +
       `Davomiyligi: ${data.duration} daqiqa\nSavollar: ${data.count} / ${totalQuestions(data)}`;
     keyboard.text('💾 Saqlash', button(data, 'save'));
   }
@@ -160,10 +171,12 @@ export function findTest(ctx, testId) {
   );
 }
 
+const isOver = (test) => Boolean(test.ends_at) && Date.now() >= test.ends_at.getTime();
+
 function testStatus(test) {
   if (test.stopped_at) return "⛔️ To'xtatilgan";
   if (Date.now() < test.starts_at.getTime()) return '🕒 Kutilmoqda';
-  if (Date.now() >= test.ends_at.getTime()) return '🏁 Yakunlangan';
+  if (isOver(test)) return '🏁 Yakunlangan';
   return '🟢 Faol';
 }
 
@@ -195,8 +208,7 @@ export async function showTestCard(ctx, testId, note) {
     `${test.subject}\n${test.title}\n\n` +
     `Holati: ${testStatus(test)}\n` +
     `Guruhlar: ${test.group_names ?? '—'}\n` +
-    `Boshlanish: ${formatDate(test.starts_at)}\n` +
-    `Tugash: ${formatDate(test.ends_at)}\n` +
+    `${activityText(test.starts_at, test.ends_at)}\n` +
     `Davomiyligi: ${test.duration_min} daqiqa\n` +
     `Savollar: ${test.question_count} / ${test.total}\n` +
     `Yakunlaganlar: ${test.finished}, ishlayotganlar: ${test.running}`;
@@ -204,7 +216,7 @@ export async function showTestCard(ctx, testId, note) {
   const keyboard = new InlineKeyboard().text('📊 Natijalar', `r:${test.id}:0:0`).row();
   if (ctx.isAdmin) {
     keyboard.text('⚙️ Sozlamalar', `a:edit:${test.id}`).row();
-    if (!test.stopped_at && Date.now() < test.ends_at.getTime()) {
+    if (!test.stopped_at && !isOver(test)) {
       keyboard.text("⛔️ To'xtatish", `a:stop:${test.id}`);
     }
     keyboard.text("🗑 O'chirish", `a:del:${test.id}`).row();
@@ -348,7 +360,7 @@ staff.callbackQuery(/^w:([0-9a-f]+):([a-z]+)(?::(\d+))?$/, async (ctx) => {
   // Har bir amal faqat o'z bosqichida ishlaydi
   const allowed = {
     confirm: 'confirm', group: 'groups', page: 'groups', next: 'groups',
-    now: 'start', all: 'count', save: 'save',
+    schedule: 'mode', always: 'mode', now: 'start', all: 'count', save: 'save',
   };
   if (allowed[action] !== step) return ack(ctx, 'Bu tugma eskirgan.');
 
@@ -362,12 +374,16 @@ staff.callbackQuery(/^w:([0-9a-f]+):([a-z]+)(?::(\d+))?$/, async (ctx) => {
     return goStep(ctx, 'groups', data);
   }
   if (action === 'page') return goStep(ctx, 'groups', { ...data, page: Number(arg) });
-  if (action === 'next') return goStep(ctx, 'start', data);
+  if (action === 'next') return goStep(ctx, 'mode', data);
+  if (action === 'schedule') return goStep(ctx, 'start', data);
+  if (action === 'always') {
+    return goStep(ctx, 'duration', { ...data, startsAt: new Date().toISOString(), endsAt: null });
+  }
   if (action === 'now') return goStep(ctx, 'end', { ...data, startsAt: new Date().toISOString() });
   if (action === 'all') return goStep(ctx, 'save', { ...data, count: totalQuestions(data) });
 
   // action === 'save'
-  if (new Date(data.endsAt) <= new Date()) {
+  if (data.endsAt && new Date(data.endsAt) <= new Date()) {
     return goStep(ctx, 'end', data, "Tugash vaqti o'tib ketgan.");
   }
   const groupCount = await one('SELECT count(*)::int AS n FROM groups WHERE id = ANY($1::int[])', [data.groups]);

@@ -39,7 +39,8 @@ admin.callbackQuery(/^a:(stop|del):(\d+)$/, async (ctx) => {
 admin.callbackQuery(/^a:stopyes:(\d+)$/, async (ctx) => {
   await ack(ctx);
   await query(
-    'UPDATE tests SET stopped_at = now() WHERE id = $1 AND stopped_at IS NULL AND ends_at > now()',
+    `UPDATE tests SET stopped_at = now()
+     WHERE id = $1 AND stopped_at IS NULL AND (ends_at IS NULL OR ends_at > now())`,
     [ctx.match[1]],
   );
   await closeExpired(ctx.api);

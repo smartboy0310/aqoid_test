@@ -91,8 +91,9 @@ bitta tokenni ikki joyda ishga tushirmang.
 3. O'qituvchi botga `/start` yuborib, ism-familiyasini yozadi va **O'qituvchiman** tugmasini bosadi.
 4. Adminga so'rov keladi: **✅ Tasdiqlash** yoki **❌ Rad etish**. Ko'rib chiqilmagan so'rovlar
    admin `/start` bosganda qayta chiqadi (bir martada 20 tagacha).
-5. **➕ Test joylash**: fan → test nomi → `.txt` fayl → tasdiqlash → guruhlar → boshlanish →
-   tugash → davomiylik → savollar soni → saqlash.
+5. **➕ Test joylash**: fan → test nomi → `.txt` fayl → tasdiqlash → guruhlar →
+   **🗓 Vaqt belgilash** (boshlanish va tugash) yoki **♾ Doim faol** → davomiylik →
+   savollar soni → saqlash.
 
 ## 5. Test fayli formati
 
@@ -121,8 +122,10 @@ Keyingi savol
 |---|---|
 | O'qituvchi so'rovi | Barcha adminlarga yuboriladi, birinchi qaror kuchga kiradi. Rad etilgan yoki roli bekor qilingan foydalanuvchi qayta so'rov yubora olmaydi; admin uni qidiruvdan o'qituvchi qilishi yoki "Qayta ro'yxatdan o'tkazishi" mumkin. |
 | Guruhsiz qolgan talaba | Guruhi o'chirilsa, `/start` da rol tanlash qayta chiqadi. O'qituvchilik baribir admin tasdig'ini talab qiladi. |
+| Foydalanuvchilar ro'yxati | Ism kiritgan barcha foydalanuvchilar, 10 tadan. Ism yoki guruh nomi yozilsa, qidiradi. |
 | Guruhni almashtirish | Talaba guruhni bir marta tanlaydi. Xato bo'lsa, admin foydalanuvchini "Qayta ro'yxatdan o'tkazadi". |
 | Qolgan vaqt | Har bir savol chiqqan paytdagi vaqt ko'rsatiladi (har soniyada yangilanmaydi). |
+| Doim faol test | Saqlangan zahoti ochiladi, yopilish vaqti yo'q. Davomiylik va bitta urinish qoidasi saqlanadi. Faqat admin to'xtatadi yoki muddat qo'yadi. |
 | Testni to'xtatish | Ishlayotganlarning testi shu zahoti yakunlanadi. |
 | Sozlamalarni o'zgartirish | Faqat admin. Davomiylik va tugash vaqti ishlayotganlarga ham ta'sir qiladi; savollar soni faqat yangi urinishlarga. To'xtatilgan test qayta ochiladi, lekin yakunlangan urinishlar qayta ochilmaydi. |
 | Testni o'chirish | Natijalari bilan butunlay o'chadi (avval tasdiq so'raladi). |
@@ -146,13 +149,15 @@ Loyiha papkasida (masalan, `/opt/aqoid_test`):
 
 ```bash
 # 1. Zaxira nusxa (7-bo'lim), 2. yangi fayllarni ustiga yozing (.env o'zgarmaydi), so'ng:
-psql "postgresql://testbot:PAROL@localhost:5432/testbot" -v ON_ERROR_STOP=1 -f migrations/002_teacher_request.sql
+# har bir yangi migratsiyani tartib bilan bajaring (parol so'raladi)
+psql -h localhost -U testbot -d testbot -W -v ON_ERROR_STOP=1 -f migrations/002_teacher_request.sql
+psql -h localhost -U testbot -d testbot -W -v ON_ERROR_STOP=1 -f migrations/003_always_active.sql
 pm2 restart test-bot
 ```
 
-Bot ishga tushganda ham shu ustunlarni o'zi qo'shadi, qo'lda ishga tushirish majburiy emas.
-`must be owner of table users` xatosi chiqsa, jadval egasi boshqa foydalanuvchi:
-`sudo -u postgres psql -d testbot -f migrations/002_teacher_request.sql`.
+Bot ishga tushganda ham bu o'zgarishlarni o'zi bajaradi, qo'lda ishga tushirish majburiy emas.
+`must be owner of table ...` xatosi chiqsa, jadval egasi boshqa foydalanuvchi:
+`sudo -u postgres psql -d testbot -f migrations/003_always_active.sql` (fayl nomini moslang).
 
 Mavjud o'qituvchilar, talabalar va natijalar o'zgarmaydi.
 

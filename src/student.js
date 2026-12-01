@@ -211,10 +211,13 @@ student.callbackQuery(/^s:test:(\d+)$/, async (ctx) => {
     `${test.subject}\n${test.title}\n\n` +
     `Savollar soni: ${test.question_count}\n` +
     `Ajratilgan vaqt: ${test.duration_min} daqiqa\n` +
-    `Test yopilishi: ${formatDate(test.ends_at)}\n\n` +
+    `${test.ends_at ? `Test yopilishi: ${formatDate(test.ends_at)}` : '♾ Test doim faol'}\n\n` +
     (test.started
       ? 'Siz bu testni boshlagansiz. Vaqt davom etmoqda.'
-      : 'Diqqat: urinish faqat bitta. Orqaga qaytib bo\'lmaydi. Test yopilish vaqtida avtomatik yakunlanadi.');
+      : 'Diqqat: urinish faqat bitta. Orqaga qaytib bo\'lmaydi. ' +
+        (test.ends_at
+          ? 'Test yopilish vaqtida avtomatik yakunlanadi.'
+          : 'Ajratilgan vaqt tugagach avtomatik yakunlanadi.'));
   const keyboard = new InlineKeyboard().text(
     test.started ? '▶️ Davom ettirish' : '▶️ Boshlash',
     `s:go:${test.id}`,
