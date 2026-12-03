@@ -77,13 +77,17 @@ async function stepContent(step, data) {
     const total = totalQuestions(data);
     text = `Talabaga nechta savol tushsin? (1–${total})`;
     keyboard.text(`Hammasi (${total})`, button(data, 'all'));
+  } else if (step === 'attempts') {
+    text = 'Har bir talaba testni necha marta ishlashi mumkin? (1–20)';
+    keyboard.text('1 marta', button(data, 'one'));
   } else if (step === 'save') {
     const groups = await query('SELECT name FROM groups WHERE id = ANY($1::int[]) ORDER BY name', [data.groups]);
     text =
       `Tekshiring:\n\nFan: ${data.subject}\nTest: ${data.title}\n` +
       `Guruhlar: ${groups.map((g) => g.name).join(', ')}\n` +
       `${activityText(data.startsAt, data.endsAt)}\n` +
-      `Davomiyligi: ${data.duration} daqiqa\nSavollar: ${data.count} / ${totalQuestions(data)}`;
+      `Davomiyligi: ${data.duration} daqiqa\nSavollar: ${data.count} / ${totalQuestions(data)}\n` +
+      `Urinishlar soni: ${data.attempts}`;
     keyboard.text('💾 Saqlash', button(data, 'save'));
   }
 
@@ -98,6 +102,10 @@ async function goStep(ctx, step, data, note) {
 }
 
 const newWizardId = () => randomBytes(4).toString('hex');
+
+// Urinishlar sonini faqat admin belgilaydi, o'qituvchida har doim 1
+const afterCount = (ctx, data) =>
+  ctx.isAdmin ? goStep(ctx, 'attempts', data) : goStep(ctx, 'save', { ...data, attempts: 1 });
 
 // Mavjud test sozlamalarini o'zgartirish (faqat admin chaqiradi)
 export async function startEditTest(ctx, testId) {
@@ -116,22 +124,24 @@ export async function startEditTest(ctx, testId) {
 
 async function saveTest(ctx, data) {
   return tx(async (db) => {
-    const values = [data.startsAt, data.endsAt, data.duration, data.count];
+    // Server tomonda ham tekshiriladi: o'qituvchi urinishlar sonini o'zgartira olmaydi
+    const values = [data.startsAt, data.endsAt, data.duration, data.count, ctx.isAdmin ? data.attempts : 1];
     let testId = data.testId;
 
     if (testId) {
       const updated = await db.query(
         `UPDATE tests SET starts_at = $1, ends_at = $2, duration_min = $3, question_count = $4,
-                          stopped_at = NULL
-         WHERE id = $5`,
+                          max_attempts = $5, stopped_at = NULL
+         WHERE id = $6`,
         [...values, testId],
       );
       if (updated.rowCount === 0) return null;
       await db.query('DELETE FROM test_groups WHERE test_id = $1', [testId]);
     } else {
       const inserted = await db.query(
-        `INSERT INTO tests (starts_at, ends_at, duration_min, question_count, subject, title, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+        `INSERT INTO tests (starts_at, ends_at, duration_min, question_count, max_attempts,
+                            subject, title, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
         [...values, data.subject, data.title, ctx.from.id],
       );
       testId = inserted.rows[0].id;
@@ -211,6 +221,7 @@ export async function showTestCard(ctx, testId, note) {
     `${activityText(test.starts_at, test.ends_at)}\n` +
     `Davomiyligi: ${test.duration_min} daqiqa\n` +
     `Savollar: ${test.question_count} / ${test.total}\n` +
+    `Urinishlar soni: ${test.max_attempts}\n` +
     `Yakunlaganlar: ${test.finished}, ishlayotganlar: ${test.running}`;
 
   const keyboard = new InlineKeyboard().text('📊 Natijalar', `r:${test.id}:0:0`).row();
@@ -236,14 +247,14 @@ async function canSeeResults(ctx, testId) {
 function loadResults(testId, groupId) {
   return query(
     `SELECT a.full_name, COALESCE(g.name, a.group_name) AS group_name, t.subject, t.title,
-            a.correct, a.total, a.started_at, a.finished_at
+            a.correct, a.total, a.started_at, a.finished_at, a.attempt_no, t.max_attempts
      FROM attempts a
      JOIN tests t ON t.id = a.test_id
      LEFT JOIN groups g ON g.id = a.group_id
      WHERE a.finished_at IS NOT NULL
        AND ($1::int = 0 OR a.test_id = $1)
        AND ($2::int = 0 OR a.group_id = $2)
-     ORDER BY t.id DESC, group_name, a.full_name`,
+     ORDER BY t.id DESC, group_name, a.full_name, a.attempt_no`,
     [testId, groupId],
   );
 }
@@ -268,7 +279,8 @@ async function showResults(ctx, testId, groupId, page) {
   const lines = rows.slice(first, first + RESULTS_PER_PAGE).map((row, i) => {
     const testName = testId ? '' : `\n    ${row.subject} — ${row.title}`;
     return `${first + i + 1}. ${row.full_name} (${row.group_name}) — ` +
-      `${row.correct}/${row.total}, ${percent(row.correct, row.total)}%${testName}`;
+      `${row.correct}/${row.total}, ${percent(row.correct, row.total)}%` +
+      `${row.max_attempts > 1 ? `, ${row.attempt_no}-urinish` : ''}${testName}`;
   });
 
   const keyboard = new InlineKeyboard();
@@ -360,7 +372,7 @@ staff.callbackQuery(/^w:([0-9a-f]+):([a-z]+)(?::(\d+))?$/, async (ctx) => {
   // Har bir amal faqat o'z bosqichida ishlaydi
   const allowed = {
     confirm: 'confirm', group: 'groups', page: 'groups', next: 'groups',
-    schedule: 'mode', always: 'mode', now: 'start', all: 'count', save: 'save',
+    schedule: 'mode', always: 'mode', now: 'start', all: 'count', one: 'attempts', save: 'save',
   };
   if (allowed[action] !== step) return ack(ctx, 'Bu tugma eskirgan.');
 
@@ -380,7 +392,8 @@ staff.callbackQuery(/^w:([0-9a-f]+):([a-z]+)(?::(\d+))?$/, async (ctx) => {
     return goStep(ctx, 'duration', { ...data, startsAt: new Date().toISOString(), endsAt: null });
   }
   if (action === 'now') return goStep(ctx, 'end', { ...data, startsAt: new Date().toISOString() });
-  if (action === 'all') return goStep(ctx, 'save', { ...data, count: totalQuestions(data) });
+  if (action === 'all') return afterCount(ctx, { ...data, count: totalQuestions(data) });
+  if (action === 'one') return goStep(ctx, 'save', { ...data, attempts: 1 });
 
   // action === 'save'
   if (data.endsAt && new Date(data.endsAt) <= new Date()) {
@@ -448,13 +461,16 @@ staff.on('message:text', async (ctx, next) => {
     return goStep(ctx, 'duration', { ...data, endsAt: date.toISOString() });
   }
 
-  if (step === 'duration' || step === 'count') {
-    const max = step === 'duration' ? 600 : totalQuestions(data);
+  if (step === 'duration' || step === 'count' || step === 'attempts') {
+    const max = { duration: 600, count: totalQuestions(data), attempts: 20 }[step];
     const number = Number(text);
     if (!/^\d+$/.test(text) || number < 1 || number > max) {
       return ctx.reply(`1 dan ${max} gacha butun son yozing.`);
     }
-    return goStep(ctx, step === 'duration' ? 'count' : 'save', { ...data, [step]: number });
+    const next = { ...data, [step]: number };
+    if (step === 'duration') return goStep(ctx, 'count', next);
+    if (step === 'count') return afterCount(ctx, next);
+    return goStep(ctx, 'save', next);
   }
 
   await ctx.reply(step === 'file' ? 'Matn emas, .txt fayl yuboring.' : 'Yuqoridagi tugmalardan foydalaning.');

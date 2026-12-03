@@ -1,5 +1,5 @@
 import { Composer, InlineKeyboard } from 'grammy';
-import { isAdminId } from './config.js';
+import { config, isAdminId } from './config.js';
 import { one, query, setState } from './db.js';
 import { findTest, showTestCard, showTestList, startEditTest } from './teacher.js';
 import { closeExpired } from './student.js';
@@ -185,33 +185,60 @@ admin.callbackQuery(/^a:treq:(\d+):(\d+):([01])$/, async (ctx) => {
 // ---------- Foydalanuvchilar ----------
 
 const USERS_PER_PAGE = 10;
+const KINDS = { t: "👨‍🏫 O'qituvchilar", s: '🎓 Talabalar' };
 
-// search bo'sh bo'lsa, barcha foydalanuvchilar chiqadi
-async function showUsers(ctx, search, page) {
-  // Qidiruv va sahifa saqlanadi: kartochkadan o'sha sahifaga qaytiladi, yozilgan matn qidiriladi
-  await setState(ctx, 'adm:usearch', { search, page });
+// Bo'lim tanlash: o'qituvchilar yoki talabalar
+async function showUserKinds(ctx) {
+  await setState(ctx, null);
+  // Tasdiq kutayotgan o'qituvchi so'rovlari ham o'qituvchilar ro'yxatida ko'rinadi
+  const count = await one(
+    `SELECT count(*) FILTER (WHERE is_teacher OR teacher_request IS NOT DISTINCT FROM 'pending')::int AS t,
+            count(*) FILTER (WHERE NOT is_teacher AND teacher_request IS DISTINCT FROM 'pending')::int AS s
+     FROM users WHERE full_name IS NOT NULL AND id::text <> ALL($1::text[])`,
+    [[...config.adminIds]],
+  );
+  const keyboard = new InlineKeyboard()
+    .text(`${KINDS.t} (${count.t})`, 'a:uk:t')
+    .text(`${KINDS.s} (${count.s})`, 'a:uk:s');
+  await show(ctx, "Foydalanuvchilar bo'limini tanlang:", keyboard);
+}
+
+// kind: 't' (o'qituvchilar) yoki 's' (talabalar). search bo'sh bo'lsa, bo'limning hammasi chiqadi.
+async function showUsers(ctx, kind, search, page) {
+  // Bo'lim, qidiruv va sahifa saqlanadi: kartochkadan o'sha sahifaga qaytiladi, yozilgan matn shu bo'limda qidiriladi
+  await setState(ctx, 'adm:usearch', { kind, search, page });
 
   // % va _ belgilari oddiy harf sifatida qidiriladi
   const pattern = `%${search.replace(/[\\%_]/g, '\\$&')}%`;
   const users = await query(
-    `SELECT u.id, u.full_name, u.is_blocked, g.name AS group_name
+    `SELECT u.id, u.full_name, u.is_blocked, u.teacher_request, g.name AS group_name
      FROM users u LEFT JOIN groups g ON g.id = u.group_id
-     WHERE u.full_name IS NOT NULL AND (u.full_name ILIKE $1 OR g.name ILIKE $1)
+     WHERE u.full_name IS NOT NULL AND u.id::text <> ALL($3::text[])
+       AND ((u.is_teacher OR u.teacher_request IS NOT DISTINCT FROM 'pending') = ($2::text = 't'))
+       AND (u.full_name ILIKE $1 OR g.name ILIKE $1)
      ORDER BY u.full_name, u.id`,
-    [pattern],
+    [pattern, kind, [...config.adminIds]],
   );
   const keyboard = pagedKeyboard(users, {
     page,
     perPage: USERS_PER_PAGE,
-    label: (u) => `${u.is_blocked ? '🚫 ' : ''}${u.full_name} (${u.group_name ?? '—'})`,
+    label: (u) => {
+      const mark = u.is_blocked ? '🚫 ' : '';
+      if (kind === 't') return `${mark}${u.teacher_request === 'pending' ? '⏳ ' : ''}${u.full_name}`;
+      return `${mark}${u.full_name} (${u.group_name ?? '—'})`;
+    },
     data: (u) => `a:u:${u.id}`,
     pageData: (p) => `a:ul:${p}`,
   });
-  if (search) keyboard.text('📋 Barcha foydalanuvchilar', 'a:uall');
+  if (search) keyboard.text('📋 Hammasi', 'a:uall');
+  keyboard.text("⬅️ Bo'limlar", 'a:ucat');
 
-  const title = search ? `«${search}» bo'yicha topildi: ${users.length}` : `Foydalanuvchilar soni: ${users.length}`;
-  await show(ctx, `${title}\nQidirish uchun ism yoki guruh nomini yozing.`, keyboard);
+  const title = `${KINDS[kind]}${search ? ` — «${search}»` : ''}: ${users.length}`;
+  await show(ctx, `${title}\nQidirish uchun ism${kind === 's' ? ' yoki guruh nomini' : 'ni'} yozing.`, keyboard);
 }
+
+// Admin hozir qaysi bo'limda ekanini saqlangan holatdan oladi
+const openKind = (ctx) => (ctx.user.state === 'adm:usearch' ? ctx.user.data : null);
 
 async function showUser(ctx, userId, note) {
   const user = await one(
@@ -258,17 +285,30 @@ async function showUser(ctx, userId, note) {
 const notify = (ctx, userId, text, keyboard) =>
   ctx.api.sendMessage(userId, text, { reply_markup: keyboard }).catch(() => {});
 
-admin.hears(MENU.users, (ctx) => showUsers(ctx, '', 0));
+admin.hears(MENU.users, showUserKinds);
+
+admin.callbackQuery('a:ucat', async (ctx) => {
+  await ack(ctx);
+  await showUserKinds(ctx);
+});
+
+admin.callbackQuery(/^a:uk:([ts])$/, async (ctx) => {
+  await ack(ctx);
+  await showUsers(ctx, ctx.match[1], '', 0);
+});
 
 admin.callbackQuery('a:uall', async (ctx) => {
   await ack(ctx);
-  await showUsers(ctx, '', 0);
+  const open = openKind(ctx);
+  if (!open?.kind) return showUserKinds(ctx);
+  await showUsers(ctx, open.kind, '', 0);
 });
 
 admin.callbackQuery(/^a:ul:(\d+)$/, async (ctx) => {
   await ack(ctx);
-  const search = ctx.user.state === 'adm:usearch' ? ctx.user.data.search : '';
-  await showUsers(ctx, search, Number(ctx.match[1]));
+  const open = openKind(ctx);
+  if (!open?.kind) return showUserKinds(ctx);
+  await showUsers(ctx, open.kind, open.search ?? '', Number(ctx.match[1]));
 });
 
 admin.callbackQuery(/^a:u:(\d+)$/, async (ctx) => {
@@ -328,8 +368,9 @@ admin.on('message:text', async (ctx, next) => {
   const text = clean(ctx.message.text);
 
   if (state === 'adm:usearch') {
+    if (!data.kind) return showUserKinds(ctx);
     if (text.length < 2 || text.length > 100) return ctx.reply('Kamida 2 ta belgi yozing.');
-    return showUsers(ctx, text, 0);
+    return showUsers(ctx, data.kind, text, 0);
   }
 
   if (!text || text.length > 50) return ctx.reply('Guruh nomi 1 dan 50 tagacha belgi bo\'lsin.');

@@ -15,6 +15,7 @@ export async function buildReport(rows) {
     { header: 'Foiz', key: 'percent', width: 10 },
     { header: 'Boshlagan vaqti', key: 'started', width: 19 },
     { header: 'Tugatgan vaqti', key: 'finished', width: 19 },
+    { header: 'Urinish', key: 'attempt', width: 10 },
   ];
 
   for (const row of rows) {
@@ -28,6 +29,7 @@ export async function buildReport(rows) {
       percent: percent(row.correct, row.total),
       started: formatDate(row.started_at),
       finished: formatDate(row.finished_at),
+      attempt: row.attempt_no,
     });
   }
 
